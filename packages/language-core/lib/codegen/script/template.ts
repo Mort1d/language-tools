@@ -23,12 +23,14 @@ export function* generateTemplate(
 	// depend on itself whenever that type depends on `$style` (e.g. a slot name).
 	yield* options.styleModulesCodes;
 	yield* generateTemplateCtx(options, selfType);
-	yield* generateTemplateComponents(options);
-	yield* generateTemplateDirectives(options);
+	// The options that the syntax of `<script>` does not show are read from the type of the component.
+	const unlistedFrom = options.hasUnlistedOptions ? selfType : undefined;
+	yield* generateTemplateComponents(options, unlistedFrom);
+	yield* generateTemplateDirectives(options, unlistedFrom);
 
 	const declared = [names.ctx, names.components, names.intrinsics, names.directives];
 	// The template reads the `directives` option only for the directives it uses.
-	if (options.script && options.scriptRanges?.exportDefault?.options?.directives) {
+	if (options.script && options.scriptRanges?.exportDefault?.options?.directives || unlistedFrom) {
 		declared.push(names.directivesOption);
 	}
 	yield `void ${declared.join(`, `)}${endOfLine}`;
@@ -153,7 +155,8 @@ function* generateTemplateCtx(
 }
 
 function* generateTemplateComponents(
-	{ vueCompilerOptions, script, scriptRanges, localComponents, scriptLang }: ScriptCodegenOptions,
+	{ typescript, vueCompilerOptions, script, scriptRanges, localComponents, scriptLang }: ScriptCodegenOptions,
+	unlistedFrom: string | undefined,
 ): Generator<Code> {
 	const types: string[] = [];
 
@@ -170,7 +173,15 @@ function* generateTemplateComponents(
 			codeFeatures.navigation,
 		);
 		yield endOfLine;
-		types.push(`typeof ${names.componentsOption}`);
+		// a type that takes any name, such as `Record<string, Component>`, does not hide the global components
+		types.push(
+			typescript.isObjectLiteralExpression(components.node)
+				? `typeof ${names.componentsOption}`
+				: `${names.OptionAssets}<{ components: typeof ${names.componentsOption} }, 'components'>`,
+		);
+	}
+	else if (unlistedFrom) {
+		types.push(`${names.OptionAssets}<typeof ${unlistedFrom}, 'components'>`);
 	}
 
 	yield* generateTypeAlias(names.LocalComponents, scriptLang, function*() {
@@ -194,6 +205,7 @@ function* generateTemplateComponents(
 function* generateTemplateDirectives(
 	{ vueCompilerOptions, script, scriptRanges, localDirectives, templateUnlistedDirectives, scriptLang }:
 		ScriptCodegenOptions,
+	unlistedFrom: string | undefined,
 ): Generator<Code> {
 	const types: string[] = [];
 
@@ -210,14 +222,19 @@ function* generateTemplateDirectives(
 			codeFeatures.navigation,
 		);
 		yield endOfLine;
-		// The template reads the directives that resolve to a listed key of the option by that key; only those whose
-		// key the syntax of the option does not show are resolved by its type, from the keys the template searches.
-		if (templateUnlistedDirectives.size) {
-			const searched = [...templateUnlistedDirectives].map(([name, keys]) =>
-				`${JSON.stringify(name)}: [${keys.map(key => JSON.stringify(key)).join(`, `)}]`
-			);
-			types.push(`${names.ResolveDirectives}<typeof ${names.directivesOption}, { ${searched.join(`, `)} }>`);
-		}
+	}
+	else if (unlistedFrom) {
+		yield* generateTypedVar('let', names.directivesOption, scriptLang, function*() {
+			yield `${names.OptionAssets}<typeof ${unlistedFrom}, 'directives'>`;
+		});
+	}
+	// The template reads the directives that resolve to a listed key of the option by that key; only those whose
+	// key the syntax of the option does not show are resolved by its type, from the keys the template searches.
+	if (templateUnlistedDirectives.size) {
+		const searched = [...templateUnlistedDirectives].map(([name, keys]) =>
+			`${JSON.stringify(name)}: [${keys.map(key => JSON.stringify(key)).join(`, `)}]`
+		);
+		types.push(`${names.ResolveDirectives}<typeof ${names.directivesOption}, { ${searched.join(`, `)} }>`);
 	}
 
 	yield* generateTypedVar('let', names.directives, scriptLang, function*() {
