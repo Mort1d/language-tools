@@ -1,0 +1,53 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        code: [fix, main]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - if: matrix.code == 'main'
+        shell: bash
+        run: for p in language-core language-service; do git checkout fec88c755894dd998fbccf52d739e7c9c7c9f94f -- packages/$p; done
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - shell: bash
+        run: set -o pipefail; npm run test 2>&1 | tee test.log
+      - if: always()
+        shell: bash
+        run: grep -E "^(ℹ|✖)" test.log | tail -40
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript: [typescript-5.0, typescript-5, typescript-6]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npm run build
+      - run: node --test --test-isolation=none --import ./scripts/strip-node-modules-types.mjs packages/tsc/tests/typecheck.spec.ts
+        env:
+          VUE_TSC_TEST_TYPESCRIPT: ${{ matrix.typescript }}
